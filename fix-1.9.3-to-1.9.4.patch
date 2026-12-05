@@ -1,0 +1,102 @@
+--- a/content.js
++++ b/content.js
+@@ -44,9 +44,51 @@
+     const mm = decodeURIComponent(m[1]).match(/u=(\d+)/);
+     return mm ? mm[1] : null;
+   }
++  // 取当前登录账号的用户名。X 改版后原来的侧边栏 Profile 链接选择器可能失效，
++  // 所以按顺序试多个来源，哪个先认出来用哪个。
++  // 修复版 1.9.4：原版只认 a[data-testid="AppTabBar_Profile_Link"]，认不出就卡死。
++  function cleanHandle(href) {
++    if (!href) return null;
++    const m = href.match(/^\/([A-Za-z0-9_]{1,15})\/?$/);
++    return m ? m[1] : null;
++  }
+   function getMyHandle() {
+-    const a = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
+-    return a ? a.getAttribute('href').replace(/^\//, '') : null;
++    // 1) 原来的：左侧导航“个人资料”链接
++    let a = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
++    let h = a && cleanHandle(a.getAttribute('href'));
++    if (h) return h;
++    // 2) aria-label="Profile" 的链接
++    a = document.querySelector('a[aria-label="Profile"]');
++    h = a && cleanHandle(a.getAttribute('href'));
++    if (h) return h;
++    // 3) 左下角账号切换按钮里的 @用户名
++    const sw = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
++    if (sw) {
++      const m = (sw.textContent || '').match(/@([A-Za-z0-9_]{1,15})/);
++      if (m) return m[1];
++    }
++    // 4) 左侧主导航里指向个人主页的链接（排除已知的导航项）
++    const SKIP = new Set([
++      'home', 'explore', 'notifications', 'messages', 'bookmarks', 'lists',
++      'communities', 'premium', 'settings', 'search', 'grok', 'more',
++      'login', 'signup', 'i', 'compose', 'hashtag',
++    ]);
++    const nav = document.querySelector('nav[aria-label="Primary"]');
++    if (nav) {
++      for (const link of nav.querySelectorAll('a[href^="/"]')) {
++        const href = link.getAttribute('href') || '';
++        if (href.split('/').filter(Boolean).length !== 1) continue;
++        const cand = cleanHandle(href);
++        if (cand && !SKIP.has(cand.toLowerCase())) return cand;
++      }
++    }
++    // 5) 个人主页上的“正在关注”链接：/<用户名>/following
++    const f = document.querySelector('a[href$="/following" i]');
++    if (f) {
++      const m = (f.getAttribute('href') || '').match(/^\/([A-Za-z0-9_]{1,15})\/following\/?$/i);
++      if (m) return m[1];
++    }
++    return null;
+   }
+ 
+   async function waitFor(sel, ms) {
+@@ -812,13 +854,19 @@
+ 
+   async function startScan() {
+     if (S.scanning || S.bulk) return;
+-    const handle = getMyHandle();
+-    if (!handle) return setProg('没识别到你的账号，等页面加载完再试');
+-    const target = '/' + handle + '/following';
+-    const onFollowingPage = location.pathname.toLowerCase() === target.toLowerCase();
++    // 账号识别：侧边栏可能是后渲染的，先等一等；实在认不出也继续扫，
++    // 快速模式只用 viewerId（登录 cookie 里的数字 ID），不需要用户名。
++    // 修复版 1.9.4：原版认不出用户名就直接卡死在这里。
++    let handle = getMyHandle();
++    for (let i = 0; i < 20 && !handle; i++) {
++      await sleep(250);
++      handle = getMyHandle();
++    }
++    const target = handle ? '/' + handle + '/following' : null;
++    const onFollowingPage = !!target && location.pathname.toLowerCase() === target.toLowerCase();
+     const token = ++SC.token;
+     // 进度条的总数：用上次扫描的关注数估算，在自己主页上能读到准确值
+-    const domTotal = readFollowingCount(handle);
++    const domTotal = handle ? readFollowingCount(handle) : 0;
+     Object.assign(SC, { t0: Date.now(), count: 0, total: domTotal || S.st.lastCount || 0, note: '' });
+     setScanningUI(true);
+     setProg('正在读取关注列表…');
+@@ -828,6 +876,9 @@
+     if (token !== SC.token) return; // 已经被强制停止，结果作废
+     setScanningUI(false);
+     if (r.needScroll) {
++      if (!target) {
++        return setProg('快速模式不可用，且没识别到你的账号，没法打开关注页滚动读取。请刷新页面后再试，或把这个提示告诉开发者');
++      }
+       sessionStorage.setItem('xmf_autoscan', '1');
+       setProg('快速模式不可用（' + (r.fastErr || '未知原因') + '），正在打开关注页改用滚动读取…');
+       setTimeout(() => (location.href = target), 800);
+--- a/manifest.json
++++ b/manifest.json
+@@ -3,7 +3,7 @@
+ 
+   "manifest_version": 3,
+   "name": "互关检测助手 for X",
+-  "version": "1.9.3",
++  "version": "1.9.4",
+   "description": "查看 X（Twitter）上谁取关了你：找出曾经互关、后来取关你的账号，区分真取关与账号受限，并可分批取关。非 X 官方产品。",
+   "permissions": [
+     "storage"
